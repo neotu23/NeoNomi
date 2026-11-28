@@ -43,6 +43,7 @@ import { registerBrowserPromptExtractionIpc } from "./browser/prompt/browserProm
 import { applyProxyAtBoot, registerProxyIpc } from "./proxyIpc";
 import { catalogSecretsProvider } from "./events/secretsProvider";
 import { registerOnboardingIpc } from "./ai/onboarding/onboardingIpc";
+import { startVendorPriceRefresh } from "./ai/onboarding/vendorPricePreview";
 import { registerProviderAdapterIpc } from "./providerAdapter/ipc";
 import { registerExistingConnectionIpc } from "./providerAdapter/existingConnectionIpc";
 import { isProductionWorkBusy, registerUpdaterIpc, startAutoUpdateCheck } from "./update/autoUpdater";
@@ -636,6 +637,7 @@ if (hasSingleInstanceLock)
         lowMemoryMode ? 15000 : 3000,
       );
       registerQuitDrain("catalog-reconciliation", startCatalogReconciliation(), { required: false, timeoutMs: 100 });
+      registerQuitDrain("vendor-price-refresh", startVendorPriceRefresh(), { required: false, timeoutMs: 100 });
       app.on("activate", () => revealMainWindow("activate")); // 点 Dock / Finder 再打开：藏着、最小化、没有窗口都叫回
     })
     .catch((error) => {

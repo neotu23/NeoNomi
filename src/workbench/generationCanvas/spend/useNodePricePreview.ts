@@ -1,6 +1,6 @@
 import React from 'react'
 import { builtinVendorKeyOfKey } from '../../../../electron/shared/builtinVendorIdentity'
-import type { VendorPricePreview, VendorPriceRequest } from '../../../../electron/shared/contracts/vendorPricePreview'
+import { VENDOR_PRICE_RECHECK_MS, type VendorPricePreview, type VendorPriceRequest } from '../../../../electron/shared/contracts/vendorPricePreview'
 import { getDesktopBridge } from '../../../desktop/bridge'
 import type { GenerationCanvasNode } from '../model/generationCanvasTypes'
 import type { ComposerGraph } from '../nodes/composerGraphSnapshot'
@@ -48,29 +48,44 @@ export function useNodePricePreview(node: GenerationCanvasNode, graph: ComposerG
   const [result, setResult] = React.useState<{ identity: string; quote: VendorPricePreview | null }>()
   const [expiredFor, setExpiredFor] = React.useState<string | null>(null)
   const current = result && result.identity === identity ? result : undefined
+  const freshQuote = current?.quote && (current.quote.expiresAt ?? Infinity) > Date.now() ? current.quote : null
   // 上一次键上印着的数，和参数变了的那一刻要暂留的数——都在渲染里同步定，不等 effect（否则会闪一帧箭头）。
   const shown = React.useRef<VendorPricePreview | null>(null)
   const change = React.useRef<{ identity: string | null; prior: VendorPricePreview | null }>({ identity: null, prior: null })
   if (change.current.identity !== identity) change.current = { identity, prior: shown.current }
-  const held = identity && expiredFor !== identity ? change.current.prior : null
-  shown.current = current ? current.quote : held
+  const prior = change.current.prior
+  const held = identity && expiredFor !== identity && (prior?.expiresAt ?? Infinity) > Date.now() ? prior : null
+  shown.current = current ? freshQuote : held
 
   React.useEffect(() => {
     if (!identity) return
     const hold = window.setTimeout(() => setExpiredFor(identity), PRICE_HOLD_MS)
     const read = getDesktopBridge()?.onboarding?.vendorPricePreview
     if (!read) return () => window.clearTimeout(hold)
+    const payload = JSON.parse(identity) as VendorPriceRequest
     let active = true
-    const timer = window.setTimeout(() => {
-      void read(JSON.parse(identity) as VendorPriceRequest).then(
-        quote => { if (active) setResult({ identity, quote }) },
-        () => { if (active) setResult({ identity, quote: null }) },
+    const receive = (quote: VendorPricePreview | null) => {
+      if (!active) return
+      setResult({ identity, quote })
+      if (quote?.expiresAt || (!quote && payload.request.kind.endsWith('_to_video'))) {
+        const delay = quote?.expiresAt ? Math.max(1, quote.expiresAt - Date.now()) : VENDOR_PRICE_RECHECK_MS
+        timer = window.setTimeout(() => {
+          if (quote) setResult({ identity, quote: null })
+          requestQuote()
+        }, delay)
+      }
+    }
+    const requestQuote = () => {
+      void read(payload).then(
+        receive,
+        () => receive(null),
       )
-    }, PRICE_DEBOUNCE_MS)
+    }
+    let timer = window.setTimeout(requestQuote, PRICE_DEBOUNCE_MS)
     return () => { active = false; window.clearTimeout(timer); window.clearTimeout(hold) }
   }, [identity])
 
   if (!input) return { quote: null, pending: false }
-  if (current) return { vendorKey: input.vendorKey, quote: current.quote, pending: false }
+  if (current) return { vendorKey: input.vendorKey, quote: freshQuote, pending: false }
   return { vendorKey: input.vendorKey, quote: held, pending: true }
 }

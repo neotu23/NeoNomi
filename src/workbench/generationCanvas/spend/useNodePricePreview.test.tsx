@@ -62,12 +62,25 @@ function mount() {
 
 beforeEach(() => {
   harness.reads.length = 0
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   ;(globalThis as { window?: unknown }).window = globalThis
 })
 afterEach(() => { vi.useRealTimers() })
 
 describe('useNodePricePreview 时序', () => {
+  it('同一节点上的视频报价到期即收起，重新读取有效价表', async () => {
+    const view = mount()
+    await view.show(node(5))
+    await view.advance(PRICE_DEBOUNCE_MS)
+    await view.answer(5, { ...price(4.28), expiresAt: Date.now() + 500 })
+    expect(view.frames.at(-1)).toBe(4.28)
+    await view.advance(500)
+    expect(view.frames.at(-1)).toBeNull()
+    await view.answer(5, price(4.6))
+    expect(view.frames.at(-1)).toBe(4.6)
+    view.close()
+  })
+
   it('新价 300 毫秒内回来：只出现过旧数和新数，中间不闪成没有数', async () => {
     const view = mount()
     await view.show(node(5))

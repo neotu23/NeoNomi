@@ -1,0 +1,22 @@
+{
+  "id": "USER-20261128-apimart-video-price",
+  "since": "2026-11-28",
+  "source": "创作者在「咖啡广告」的画布截图中反馈 APIMart Seedance 2.0 Fast、全能参考 3 图、720p、5 秒仍显示暂时估不出这次用量。",
+  "category": "claims-and-outcomes",
+  "problem": "已有官方价格的仅图片参考视频在请求投影处被一律判为未知。",
+  "existingInvariants": [],
+  "ironLaws": [],
+  "useCases": [],
+  "fullWalkJourneys": [],
+  "status": "candidate",
+  "rootCauseContract": "docs/fixes/2026-11-28-apimart-video-price.root-cause.json",
+  "classCheck": {
+    "kind": "matrix",
+    "file": "electron/ai/onboarding/vendorPriceRequest.test.ts"
+  },
+  "evidence": [
+    "electron/ai/onboarding/vendorPriceRequest.test.ts",
+    "electron/ai/onboarding/vendorPricePreview.test.ts"
+  ],
+  "completionCommits": []
+}

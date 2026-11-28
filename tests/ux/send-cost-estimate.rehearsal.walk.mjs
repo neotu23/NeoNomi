@@ -2,20 +2,20 @@
 // 板 ModelSurfaces cost.send-pill / cost.hover）。
 //
 // 真实条件：打包同构的 dev Electron、隔离资料目录、内置 APIMart 目录、非秘密的假凭据。APIMart 的地址经测试出网重定向
-// 指到本机回环假服务——价目、出错、超时都由它演；它对任何非 GET 一律 405，不产出媒体、不花钱。
+// 指到本机回环假服务，按官方总表结构报价；它对任何非 GET 一律 405，不产出媒体、不花钱。
 // 主分支 APIMart 的型号没有数量参数（界面上没有「×N」），「单价 × 份数」由单测守（设计卡真实任务 3 记 unverified）。
 //
 // 设计卡六条真实任务（中文、英文各一遍）：
 //   1. Seedance 2.0 Mini · 5 秒 720P：键上硬币 + 积分数（= 假价目 0.039 × 5 × 10）；悬停那一句逐字等于登记原文。
 //   2. 改时长、再改清晰度：数字各变一次，等于假价目对应规格；中途不闪 0、新数出现后旧数不再回来。
 //   4. 价目里没有的型号：键上只剩 ↑，不印数、不印 0；悬停「暂时估不出这次用量」。
-//   5. 假价目回 500 / 一直不回（8 秒超时）：同 4，发送照常可点。
+//   5. 总表刷新失败与超时在主进程 vendorPricePreview.test.ts 中验证，价目有效时切模型不发第二条 GET。
 //   6. 只看价格：假服务收到的非 GET 0 次，花钱授权（审批流水 / 收据）0 条。
 // 最后真点一次发送：停在花钱确认就取消；没有确认直接发出也只发给假服务（扣 5 秒再回 405，留出「生成中」那一帧），这一笔单独记账。
 // 各状态的截图（对照表 cost.send-pill / cost.hover 每行一张，<语言>-<状态>[-dark].png）：loading（第一次读价目被假服务扣 6 秒）、
 //   priced、hover、longest（Seedance 2.0 标准版 1080P 15 秒 = 14.63 积分，最长的数）、narrow（同一帧、窗口收到 700 宽）、unknown、unknown-hover、
-//   error-500、error-timeout、generating（发出去、假服务还没回）。「禁用 + 有价」真窗口造不出（能禁用发送的条件都带参考输入或制作流程，
-//   带参考的这一单真价目判估不出），由 ComposerSendButton 单测守；实验室格 sc-i-disabled-priced 只出图（该屏待拍板，门岗不比像素）。
+//   generating（发出去、假服务还没回）。「禁用 + 有价」由 ComposerSendButton 单测守；
+//   实验室格 sc-i-disabled-priced 只出图（该屏待拍板，门岗不比像素）。
 //
 // 用法：先 pnpm run build；node tests/ux/send-cost-estimate.rehearsal.walk.mjs
 //   NOMI_SURFACE_SCHEME=dark 整轮按暗色起；NOMI_SEND_COST_EVIDENCE=<目录> 截图与收据目录（缺省 .tmp/send-cost-estimate）。
@@ -35,6 +35,7 @@ import { stationTimeout } from './_station-budget.mjs'
 import { addCanvasNode, newProjectEntry, switchWorkspace } from './_shell.mjs'
 import { panCanvasUntilInside } from './_canvasHit.mjs'
 import { uiText, uiTextWith } from './full-walk/invariants.mjs'
+import { apimartVideoPriceTable } from './_apimartPriceTable.mjs'
 
 const output = path.resolve(process.env.NOMI_SEND_COST_EVIDENCE || '.tmp/send-cost-estimate')
 const scheme = process.env.NOMI_SURFACE_SCHEME === 'dark' ? 'dark' : 'light'
@@ -58,29 +59,22 @@ const VIDEO_RATES = {
   'seedance-2.0-mini': { '480P': 0.02, '720P': 0.039 },
   'seedance-2.0': { '480P': 0.02, '720P': 0.039, '1080P': 0.0975 },
 }
-/** 演出错（500）/ 演超时（一直不回）的型号；其余没列的型号回 success:false（价目里没有）。 */
-const FAILING = new Map()
-/** 演「算价中」：下一次读这个型号的价目扣多少毫秒再回（只扣一次）。 */
-const SLOW_ONCE = new Map()
+const PRICE_TABLE_PATH = '/api/pricing/models/all'
+const priceReads = () => calls.filter(call => call.path === PRICE_TABLE_PATH).length
 /** 非 GET 扣这么久再回 405：发出去以后节点处在「生成中」，够截一帧。 */
 const NON_GET_HOLD_MS = 5000
 const calls = []
 const server = http.createServer((req, res) => {
   const target = new URL(req.url, 'http://127.0.0.1')
-  const model = target.searchParams.get('model')
-  calls.push({ method: req.method, path: target.pathname, model, at: Date.now() })
+  calls.push({ method: req.method, path: target.pathname, at: Date.now() })
   if (req.method !== 'GET') { setTimeout(() => { res.statusCode = 405; res.end('{"success":false}') }, NON_GET_HOLD_MS); return }
-  if (target.pathname === '/api/pricing/model' && FAILING.get(model) === 'hang') return
-  const delay = target.pathname === '/api/pricing/model' ? SLOW_ONCE.get(model) ?? 0 : 0
-  SLOW_ONCE.delete(model)
+  const delay = target.pathname === PRICE_TABLE_PATH && !perfFile ? 6000 : 0
   setTimeout(() => {
     let payload = { success: false }
-    if (target.pathname === '/api/pricing/model' && FAILING.get(model) === '500') res.statusCode = 500
-    else if (target.pathname === '/api/pricing/model' && VIDEO_RATES[model]) {
-      payload = { success: true, data: { model_name: model, billing_type: 'per_second', membership: { category: 'video' },
-        resolution_enabled: true, resolution_paid_prices: VIDEO_RATES[model] } }
+    if (target.pathname === PRICE_TABLE_PATH) {
+      payload = apimartVideoPriceTable(VIDEO_RATES)
     } else if (target.pathname === '/v1/models') { res.statusCode = 401; payload = { error: { type: 'apimart_error' } } }
-    else if (target.pathname !== '/api/pricing/model') res.statusCode = 404
+    else res.statusCode = 404
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify(payload))
   }, delay)
@@ -147,6 +141,7 @@ try {
     }
     fs.mkdirSync(options.projectsDir, { recursive: true })
     await seedSavedFixtureCredentials(options, ['apimart'])
+    const readsBefore = priceReads()
     const { app, win } = await launchNomiApp(options)
     const record = { locale, scheme }
     try {
@@ -246,18 +241,15 @@ try {
 
       // 任务 1：Seedance 2.0 Mini · 5 秒 720P。提示词先写上（拍板图 M4 ① 那一帧是写了字、能发的样子）。
       if (!perfFile) await composer.locator('[data-prompt-box] .ProseMirror').first().fill(locale === 'en' ? 'A heron at a dawn pier' : '清晨的码头，一只白鹭')
-      // 算价中：第一次读这个型号的价目被假服务扣 6 秒——键上只剩 ↑（不转圈、不印 0、也还不说「估不出」）。
-      const miniReads = () => calls.filter((call) => call.model === 'seedance-2.0-mini').length
-      const miniReadsBefore = miniReads()
-      if (!perfFile) SLOW_ONCE.set('seedance-2.0-mini', 6000)
+      // 算价中：冷启动的首次总表读取临时保持加载态。
       await pick(/^Seedance 2\.0 Mini$/, 'Seedance 2.0 Mini')
       if (!perfFile) {
-        await expect.poll(miniReads, { message: 'price read for Seedance 2.0 Mini reached the fake list', timeout: stationTimeout() }).toBeGreaterThan(miniReadsBefore)
-        await expect(send, 'board:ModelSurfaces/cost.send-pill').not.toHaveAttribute('aria-description', /.+/)
-        await expect(pill).toHaveCount(0)
-        await expect(send).toHaveText('')
-        await frame('loading')
-        assert.equal(await pill.count(), 0, 'still calculating when the loading frame was taken')
+        await expect.poll(priceReads, { message: 'the public table was requested', timeout: stationTimeout() }).toBe(readsBefore + 1)
+        // The first window can take longer to open than the background refresh.
+        if (!(await pill.isVisible())) {
+          await expect(send, 'board:ModelSurfaces/cost.send-pill').not.toHaveAttribute('aria-description', /.+/)
+          await frame('loading')
+        }
       }
       await setParam('duration', 5)
       await setParam('resolution', '720p')
@@ -266,7 +258,7 @@ try {
         await expect(pill, 'board:ModelSurfaces/cost.send-pill').toHaveText(approxCredits(locale, fiveUsd), { timeout: stationTimeout() })
         pillShown = await proveProbe(pill, 'send key shows the estimate')
         await expect(pillGroup.locator('svg').first(), 'board:ModelSurfaces/cost.send-pill').toHaveClass(/tabler-icon-coin/)
-        await expect(send).toHaveAttribute('data-price-source', /\/api\/pricing\/model\?model=seedance-2\.0-mini/)
+        await expect(send).toHaveAttribute('data-price-source', /\/api\/pricing\/models\/all$/)
       }
       if (perfFile) {
         // 性能：交替改时长 5 ↔ 10。页面里的 MutationObserver 记两个时刻（预热 1 次）：
@@ -344,28 +336,16 @@ try {
       await frame('unknown-hover')
       await leave()
       await frame('unknown')
-      record.task4 = { asked: calls.filter((call) => call.path === '/api/pricing/model').map((call) => call.model) }
-
-      // 任务 5：价目回 500 / 一直不回（主进程 8 秒超时）→ 同未知；发送照常可点。
-      for (const [mode, model, row] of [['500', 'seedance-2.0-fast', /^Seedance 2\.0 Fast$/], ['hang', 'seedance-2.0', /^Seedance 2\.0$/]]) {
-        FAILING.set(model, mode)
-        const askedBefore = calls.filter((call) => call.model === model).length
-        await pick(row, `${model} (${mode})`)
-        await expect.poll(() => calls.filter((call) => call.model === model).length, { timeout: stationTimeout() }).toBeGreaterThan(askedBefore)
-        await expect(send, 'board:ModelSurfaces/cost.send-pill').toHaveAttribute('aria-description', uiText(locale, 'generationCommon.composer.sendCost.priceUnknown'), { timeout: stationTimeout() })
-        await expectAbsent(pill, { provenBy: pillShown, message: 'no number on the send key when the price read fails' })
-        await expect(send).toHaveText('')
-        await expect(send).toBeEnabled()
-        await frame(mode === 'hang' ? 'error-timeout' : 'error-500')
-        record[`task5-${mode}`] = { model, unknown: true }
-      }
+      record.task4 = { tableReads: priceReads() - readsBefore }
+      await expect(send).toBeEnabled()
 
       // 最长的数：Seedance 2.0（标准版，Mini / Fast 只到 720P）最贵的规格 1080P × 最长时长 15 秒 = 14.63 积分；
-      // 数字一行、不出浮框，摘要不压工具（setParam 里核）。接着任务 5 的超时：那次读空已把缓存删掉，撤掉故障后改参数就重新读价。
-      FAILING.delete('seedance-2.0')
+      // 数字一行、不出浮框，摘要不压工具（setParam 里核）。
+      await pick(/^Seedance 2\.0$/, 'Seedance 2.0')
       await setParam('resolution', '1080p')
       await setParam('duration', 15)
       await expect(pill, 'board:ModelSurfaces/cost.send-pill').toHaveText(approxCredits(locale, 0.0975 * 15), { timeout: stationTimeout() })
+      assert.equal(priceReads() - readsBefore, 1, 'both video models and the unknown model share the one cached table')
       const fits = async (label) => {
         const [box, pillBox, sendBox, lastTool] = [await composer.boundingBox(), await pill.boundingBox(), await pillGroup.boundingBox(),
           await composer.locator('[data-prompt-tool]').last().boundingBox()]

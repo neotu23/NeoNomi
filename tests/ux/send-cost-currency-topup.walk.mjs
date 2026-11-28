@@ -25,6 +25,7 @@ import { stationTimeout } from './_station-budget.mjs'
 import { addCanvasNode, newProjectEntry, switchWorkspace } from './_shell.mjs'
 import { uiText, uiTextWith } from './full-walk/invariants.mjs'
 import { badBreaks } from './_sentenceBreaks.mjs'
+import { apimartVideoPriceTable } from './_apimartPriceTable.mjs'
 
 // 参考汇率与日期的唯一一份在 sendCostFormat.ts；走查只从那里读，不另抄一个数。
 const FX_OWNER = fs.readFileSync(path.resolve('src/workbench/generationCanvas/spend/sendCostFormat.ts'), 'utf8')
@@ -69,22 +70,8 @@ const server = http.createServer((req, res) => {
     }))
     return
   }
-  if (target.pathname === '/api/pricing/model') {
-    const model = target.searchParams.get('model')
-    if (VIDEO_RATES[model]) {
-      res.end(JSON.stringify({
-        success: true,
-        data: {
-          model_name: model,
-          billing_type: 'per_second',
-          membership: { category: 'video' },
-          resolution_enabled: true,
-          resolution_paid_prices: VIDEO_RATES[model],
-        },
-      }))
-      return
-    }
-    res.end(JSON.stringify({ success: false }))
+  if (target.pathname === '/api/pricing/models/all') {
+    res.end(JSON.stringify(apimartVideoPriceTable(VIDEO_RATES)))
     return
   }
   res.statusCode = 404

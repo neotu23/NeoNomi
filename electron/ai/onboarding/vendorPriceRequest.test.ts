@@ -11,6 +11,32 @@ const mini: VendorPriceRequest = {
     archetypeInput: { resolution: '720p', duration: 5, generate_audio: false },
   } },
 }
+
+describe('Seedance 2.0 video with still references', () => {
+  const references = ['https://example.com/a.png', 'https://example.com/b.png', 'https://example.com/c.png']
+  const withInput = (modeId: string, media: Record<string, unknown>): VendorPriceRequest => ({
+    ...mini,
+    request: { kind: 'image_to_video', prompt: '', extras: {
+      modelKey: 'doubao-seedance-2.0', archetype: { id: 'seedance-2-apimart', modeId, variantId: 'fast' },
+      archetypeInput: { resolution: '720p', duration: 5, generate_audio: false, ...media },
+    } },
+  })
+
+  it('projects the screenshot combination using the real APIMart omni mapping', () => {
+    expect(priceQueryFromRequest(withInput('omni', { image_urls: references }), seeded())).toMatchObject({
+      modelId: 'seedance-2.0-fast', kind: 'video', durationSec: 5, resolution: '720p', referenceCount: 3, hasVideoInput: false,
+    })
+  })
+
+  it('rates the first and last images the same way and declines video or audio references', () => {
+    expect(priceQueryFromRequest(withInput('firstlast', { image_with_roles: [
+      { url: references[0], role: 'first_frame' }, { url: references[1], role: 'last_frame' },
+    ] }), seeded())).toMatchObject({ referenceCount: 2 })
+    for (const media of [{ video_urls: ['https://example.com/ref.mp4'] }, { audio_urls: ['https://example.com/ref.mp3'] }, {}]) {
+      expect(priceQueryFromRequest(withInput('omni', media), seeded())).toBeNull()
+    }
+  })
+})
 describe('public price preview uses the selected production mapping', () => {
   it('prices only the canonical Mini wire model and selected output parameters', () => {
     expect(priceQueryFromRequest(mini, seeded())).toMatchObject({

@@ -30,6 +30,7 @@ import { stationTimeout } from './_station-budget.mjs'
 import { addCanvasNode, newProjectEntry, switchWorkspace } from './_shell.mjs'
 import { uiText, uiTextWith } from './full-walk/invariants.mjs'
 import { badBreaks } from './_sentenceBreaks.mjs'
+import { apimartVideoPriceTable } from './_apimartPriceTable.mjs'
 
 const output = path.resolve(process.env.NOMI_SEND_HOVER_EVIDENCE || '.tmp/send-hover-goals')
 fs.mkdirSync(output, { recursive: true })
@@ -43,10 +44,10 @@ const server = http.createServer((req, res) => {
   calls.push({ method: req.method, path: target.pathname })
   if (req.method !== 'GET') { res.statusCode = 405; res.end('{"success":false}'); return }
   let payload = { success: false }
-  if (target.pathname === '/api/pricing/model' && target.searchParams.get('model') === 'seedance-2.0-mini') {
-    payload = { success: true, data: { model_name: 'seedance-2.0-mini', billing_type: 'per_second', membership: { category: 'video' }, resolution_enabled: true, resolution_paid_prices: RATES } }
+  if (target.pathname === '/api/pricing/models/all') {
+    payload = apimartVideoPriceTable({ 'seedance-2.0-mini': RATES })
   } else if (target.pathname === '/v1/models') res.statusCode = 401
-  else if (target.pathname !== '/api/pricing/model') res.statusCode = 404
+  else res.statusCode = 404
   res.setHeader('Content-Type', 'application/json')
   res.end(JSON.stringify(payload))
 })

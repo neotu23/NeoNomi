@@ -12,6 +12,9 @@ import { builtinVendorKeyOfKey } from '../../shared/builtinVendorIdentity'
 export const PRICE_QUERY_KEYS: ReadonlySet<string> = new Set(['model', 'n', 'count', 'quality', 'resolution', 'duration', 'size', 'audio', 'generate_audio'])
 /** 任何 APIMart 模型上都不改价、约价时直接忽略的键（内容本身、随机种子、水印、比例）。 */
 export const PRICE_IGNORED_KEYS: ReadonlySet<string> = new Set(['prompt', 'negative_prompt', 'aspect_ratio', 'seed', 'watermark'])
+const STILL_IMAGE_KEYS = new Set(['image_urls', 'image_with_roles'])
+// APIMart's Seedance 2.0 and Fast price pages specify a separate tier for uploaded videos only.
+const STILL_IMAGE_VIDEO_MODELS = new Set(['seedance-2.0', 'seedance-2.0-fast'])
 /**
  * 只在核过该模型官方计费段之后才忽略的键：计费公式没列它、或明说不计费。
  * 按发给供应商的线上模型名登记（规范化之后的 body.model），不按目录里的 modelKey。
@@ -24,6 +27,10 @@ export const PRICE_IGNORED_KEYS_BY_WIRE_MODEL: Readonly<Record<string, ReadonlyS
 }
 /** 已知键里「可能改价或文档没说清、约价还不会处理」的：带它就不报价（保守，宁可不报也不报错价）。每个键写理由和出处。 */
 export const PRICE_UNQUOTABLE_KEYS: Readonly<Record<string, string>> = {
+  image_urls: '只有核过图片输入计费的型号可以约价',
+  image_with_roles: '只有核过图片输入计费的型号可以约价',
+  video_urls: '参考视频的时长与对应费率须一起核计',
+  audio_urls: '参考音频的计费未核实',
   output_format: '除 Seedance 2.5 外没核过各模型计费页；Seedream 5.0 Pro 页按实际像素计费、没提格式（docs.apimart.ai/en/api-reference/images/seedream-5-0-pro/generation.md）',
   nsfw_check: '计费文档说不清：Seedream 5.0 Pro 页只说「adding no moderation cost」，没写开启后的审核费（同上）；Seedance 2.5 页明说不计费，已按模型登记',
   return_last_frame: '除 Seedance 2.5 外没核过计费页',
@@ -37,17 +44,18 @@ export const PRICE_UNQUOTABLE_KEYS: Readonly<Record<string, string>> = {
 /** 约价怎么对待一个请求体的键。unclassified = 没人登记过，目录新加了键会落到这里。 */
 export type PriceKeyClass = 'query' | 'ignored' | 'unquotable' | 'unclassified'
 export function classifyPriceKey(wireModel: string, key: string): PriceKeyClass {
-  if (PRICE_QUERY_KEYS.has(key)) return 'query'
+  if (PRICE_QUERY_KEYS.has(key) || (STILL_IMAGE_VIDEO_MODELS.has(wireModel) && STILL_IMAGE_KEYS.has(key))) return 'query'
   if (PRICE_IGNORED_KEYS.has(key) || PRICE_IGNORED_KEYS_BY_WIRE_MODEL[wireModel]?.has(key)) return 'ignored'
   return key in PRICE_UNQUOTABLE_KEYS ? 'unquotable' : 'unclassified'
 }
 
-/** Only supported text-to-media bodies can be priced without inspecting external input assets. */
+/** Project the final request's verified pricing factors without opening or uploading its assets. */
 export function priceQueryFromRequest(payload: VendorPriceRequest, catalog: CatalogState): VendorPriceQuery | null {
   const vendorKey = payload?.vendorKey
   const request = payload?.request
   if (typeof vendorKey !== 'string' || builtinVendorKeyOfKey(vendorKey) !== 'apimart' || !request) return null
-  const kind = request.kind === 'text_to_image' ? 'image' : request.kind === 'text_to_video' ? 'video' : null
+  const imageToVideo = request.kind === 'image_to_video'
+  const kind = request.kind === 'text_to_image' ? 'image' : request.kind === 'text_to_video' || imageToVideo ? 'video' : null
   if (!kind || !isJsonRecord(request.extras)) return null
   const vendor = catalog.vendors.find(row => row.key === vendorKey && row.enabled)
   const model = catalog.models.find(row => row.vendorKey === vendorKey && row.modelKey === request.extras?.modelKey && row.enabled)
@@ -71,6 +79,18 @@ export function priceQueryFromRequest(payload: VendorPriceRequest, catalog: Cata
     const quotable = (key: string) => ['query', 'ignored'].includes(classifyPriceKey(body.model as string, key))
       || (key === 'background' && kind === 'image' && body.background === 'auto')
     if (!Object.keys(body).every(quotable)) return null
+    const stills = body.image_urls ?? body.image_with_roles
+    let referenceCount = 0
+    if (imageToVideo) {
+      if (!STILL_IMAGE_VIDEO_MODELS.has(body.model) || !Array.isArray(stills) || !stills.length
+        || (body.image_urls !== undefined && body.image_with_roles !== undefined)) return null
+      const valid = body.image_urls !== undefined
+        ? stills.every(url => typeof url === 'string' && url.trim())
+        : stills.every(item => isJsonRecord(item) && typeof item.url === 'string' && item.url.trim()
+            && (item.role === 'first_frame' || item.role === 'last_frame'))
+      if (!valid) return null
+      referenceCount = stills.length
+    } else if (stills !== undefined) return null
     const count = Number(body.n ?? body.count ?? 1)
     if (!Number.isSafeInteger(count) || count < 1) return null
     const durationSec = body.duration == null ? undefined : Number(body.duration)
@@ -81,7 +101,7 @@ export function priceQueryFromRequest(payload: VendorPriceRequest, catalog: Cata
       size: typeof body.size === 'string' ? body.size : undefined,
       quality: typeof body.quality === 'string' ? body.quality : undefined,
       resolution: typeof body.resolution === 'string' ? body.resolution : undefined,
-      referenceCount: 0, hasAudio: audio ?? undefined, hasVideoInput: false }
+      referenceCount, hasAudio: audio ?? undefined, hasVideoInput: false }
   } catch {
     // Incomplete drafts, non-HTTP calls, and unrecognized templates have no public quote.
     return null

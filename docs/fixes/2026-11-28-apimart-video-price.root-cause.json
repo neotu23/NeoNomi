@@ -1,0 +1,52 @@
+{
+  "schema_version": 3,
+  "id": "2026-11-28-apimart-video-price",
+  "problem_type": "公开计费覆盖与最终媒体输入不一致",
+  "symptom": "APIMart Seedance 2.0 Fast 全能参考 3 图、720p、5 秒显示暂时估不出这次用量",
+  "direct_cause": "请求投影只接受纯文生类型，在查询供应商前丢弃了图生视频",
+  "class_root": "约价入口把生成方式当成计费方式，没有根据最终请求中的媒体类型匹配公开计费契约",
+  "affected_population": ["画布上使用官方 APIMart Seedance 2.0 Fast 图生视频、全能参考或首尾帧的创作者"],
+  "scope_paths": ["electron/ai/onboarding/vendorPriceRequest.ts", "electron/ai/onboarding/vendorPricePreview.ts", "electron/main.ts", "electron/shared/contracts/vendorPricePreview.ts", "src/workbench/generationCanvas/spend/useNodePricePreview.ts"],
+  "entry_points": ["画布发送按钮、同一报价供其单位切换与余额提示读入"],
+  "external_sources": [
+    {"kind": "official-doc", "url": "https://apimart.ai/zh/model/doubao-seedance-2-0-fast", "checked_at": "2026-11-28", "purpose": "区分图片输入的普通费率与参考视频的双时长费率"},
+    {"kind": "official-doc", "url": "https://api.apimart.ai/api/pricing/models/all", "checked_at": "2026-11-28", "purpose": "核对模型、单位、规格和折后价的来源"}
+  ],
+  "invariants": ["最后实际渲染的媒体种类和已核过的计费契约共同决定是否报价", "同一桌面设置根只保存一份带获取时间的公开总价表，日更失败不得把过期价当作现价"],
+  "doors": [
+    {"kind": "read", "path": "electron/ai/onboarding/onboardingIpc.ts", "symbol": "priceQueryFromRequest"},
+    {"kind": "read", "path": "electron/ai/onboarding/onboardingIpc.ts", "symbol": "readVendorPricePreview"},
+    {"kind": "read", "path": "electron/ai/onboarding/vendorPricePreview.ts", "symbol": "VENDOR_PRICE_RECHECK_MS"},
+    {"kind": "read", "path": "electron/ai/onboarding/vendorPricePreview.ts", "symbol": "publicPriceFor"},
+    {"kind": "read", "path": "electron/ai/onboarding/vendorPriceRequest.ts", "symbol": "classifyPriceKey"},
+    {"kind": "read", "path": "electron/shared/contracts/vendorPricePreview.ts", "symbol": "TaskRequest"},
+    {"kind": "read", "path": "src/workbench/generationCanvas/spend/useNodePricePreview.ts", "symbol": "VENDOR_PRICE_RECHECK_MS"},
+    {"kind": "write", "path": "electron/main.ts", "symbol": "startVendorPriceRefresh"}
+  ],
+  "door_reduction": {"before": 5, "after": 8, "why_not": "IPC 分别投影请求与读取价目，键归类属于投影函数，任务契约在共享层，价格计算是读入价目后的纯函数；主进程生命周期新增单一刷新入口，主进程和渲染层共享重试周期，渲染层只重读报价。"},
+  "generality_proof": "全能参考和首尾帧使用同一实际请求投影，图引用按出站字段识别；视频每次使用同一份带有效期的公开表。",
+  "shared_boundaries": [
+    {"path": "electron/ai/onboarding/vendorPriceRequest.ts", "symbol": "priceQueryFromRequest", "responsibility": "认最终模型、参数、媒体输入和已验证计费契约"},
+    {"path": "electron/ai/onboarding/vendorPricePreview.ts", "symbol": "readVendorPricePreview", "responsibility": "读同一有效期快照并按官方价表选档"}
+  ],
+  "same_class_entry_points": [
+    {"path": "electron/shared/videoCapabilities/seedanceApimart.ts", "entry_point": "omni", "disposition": "enforced", "evidence": "image_urls 与可选 video_urls、audio_urls 进入共用生产映射"},
+    {"path": "electron/shared/videoCapabilities/seedanceApimart.ts", "entry_point": "firstlast", "disposition": "enforced", "evidence": "image_with_roles 同样经共用生产映射进入约价"},
+    {"path": "electron/productionRun/catalogPricingResolver.ts", "entry_point": "createCatalogShotPriceResolver", "disposition": "not-affected", "evidence": "制作 Run 授权所用本地目录预算独立于画布公开报价"}
+  ],
+  "recurrence_of": null,
+  "recurrence": {"classification": "recurring", "reason": "所有用户的多图、首尾帧或图生视频都曾在纯文生类型过滤处被拒绝", "same_class_scan": ["核对 seedanceApimart 的 omni、i2v 和 firstlast 与 apimartVideos 生产映射", "通过 door-map 枚举三个调用点，sendCostFormat 结构测试清点 IPC 与界面消费者", "eng-metrics 对 11-26 键归类合同找不到相近旧合同；旧案是文生请求中新增键，本案是媒体输入计费"]},
+  "prevention": {"kind": "centralized-boundary", "enforcement_path": "electron/ai/onboarding/vendorPriceRequest.ts", "invariant": "仅按最终发送体与已确认费率允许图片参考视频约价", "failure_mode": "未知参数、视频或音频引用不出价，价表过期或无匹配不出价", "exception_policy": "none", "strategy": "使用现有唯一请求投影，并将视频价格来源收成日更总表", "artifacts": ["electron/ai/onboarding/vendorPriceRequest.ts", "electron/ai/onboarding/vendorPricePreview.ts"]},
+  "regression_tests": ["electron/ai/onboarding/vendorPriceRequest.test.ts", "electron/ai/onboarding/vendorPricePreview.test.ts", "src/workbench/generationCanvas/spend/useNodePricePreview.test.tsx"],
+  "class_regression_tests": ["electron/ai/onboarding/vendorPriceRequest.test.ts", "electron/ai/onboarding/vendorPricePreview.test.ts"],
+  "legacy_paths": {"status": "removed", "removed_paths": ["electron/ai/onboarding/vendorPricePreview.ts"], "rationale": "视频逐型号短时缓存由公开总表日更快照替代，图片专用详细价读取仍有独立供应商语义。"},
+  "dependency_lifecycle": {"decision": "not-applicable", "rationale": "继续使用 Electron 的退出机制、既有出站网闸和原子 JSON，应用拥有计费字段与新鲜度。", "exit_criteria": []},
+  "migration": "新缓存首次按需创建，项目数据和既有账户配置无须迁移。",
+  "residual_risks": ["带参考音频、带参考视频的费用仍未知，等核准额外计费口径和可靠参考时长再扩展", "公开挂牌估价与会员实扣可能不同"],
+  "detected_by": "user",
+  "recurrence_check_on": "2026-12-28",
+  "invariant_owner_layer": {
+    "layer": "electron/ai/onboarding/vendorPriceRequest.ts",
+    "tests": ["electron/ai/onboarding/vendorPriceRequest.test.ts", "electron/ai/onboarding/vendorPricePreview.test.ts"]
+  }
+}

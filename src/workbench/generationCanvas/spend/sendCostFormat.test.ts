@@ -91,7 +91,7 @@ describe('约价怎么印（唯一一处格式化：积分恢复 M4 原稿纯数
 describe('约价链：一个读取处、一处格式化、链上不发生成也不授权、与账户余额解耦', () => {
   const root = path.resolve(__dirname, '../../../..')
   const walk = (dir: string): string[] => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(entry => {
-    const rel = path.join(dir, entry.name)
+    const rel = path.posix.join(dir, entry.name)
     if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : walk(rel)
     // 只看产品代码（含 .ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs）：*.d.ts、*.test.* 和 *TestUtils.* 都不算。
     return /\.(?:c|m)?[jt]sx?$/.test(entry.name) && !/\.d\.[cm]?ts$|\.test\.|\.node-test\.|TestUtils\./.test(entry.name) ? [rel] : []

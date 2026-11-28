@@ -6,4 +6,5 @@ export type VendorPriceQuery = {
   vendorKey: string; modelId: string; kind: "image" | "video"; resolution?: string; size?: string; quality?: string;
   durationSec?: number; count: number; referenceCount: number; hasAudio?: boolean; hasVideoInput?: boolean;
 };
-export type VendorPricePreview = { usd: number; credits: number; source: string; basis?: "output-estimate" };
+export const VENDOR_PRICE_RECHECK_MS = 15 * 60_000;
+export type VendorPricePreview = { usd: number; credits: number; source: string; basis?: "output-estimate"; expiresAt?: number };

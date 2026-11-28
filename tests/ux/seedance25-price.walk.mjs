@@ -17,6 +17,7 @@ import { clickOrFail, expectAbsent, expectVisible, proveProbe, screenshotSettled
 import { stationTimeout } from './_station-budget.mjs'
 import { addCanvasNode, newProjectEntry, switchWorkspace } from './_shell.mjs'
 import { uiText } from './full-walk/invariants.mjs'
+import { apimartVideoPriceTable } from './_apimartPriceTable.mjs'
 
 const arg = (name, fallback) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : fallback)
 const locale = arg('--locale', 'zh-CN')
@@ -39,12 +40,10 @@ const server = http.createServer((req, res) => {
     log.push({ method: req.method, path: target.pathname, query: target.search, body: Buffer.concat(chunks).toString('utf8'), model })
     res.setHeader('Content-Type', 'application/json')
     if (req.method !== 'GET') { res.statusCode = 405; res.end('{"success":false}'); return }
-    if (target.pathname === '/api/pricing/model' && VIDEO_RATES[model]) {
-      res.end(JSON.stringify({ success: true, data: { model_name: model, billing_type: 'per_second', membership: { category: 'video' },
-        resolution_enabled: true, resolution_paid_prices: VIDEO_RATES[model] } }))
+    if (target.pathname === '/api/pricing/models/all') {
+      res.end(JSON.stringify(apimartVideoPriceTable(VIDEO_RATES)))
     } else if (target.pathname === '/v1/models') { res.statusCode = 401; res.end('{"error":{"type":"apimart_error"}}') }
-    else if (target.pathname !== '/api/pricing/model') { res.statusCode = 404; res.end('{}') }
-    else res.end('{"success":false}')
+    else { res.statusCode = 404; res.end('{}') }
   })
 })
 server.listen(0, '127.0.0.1')
@@ -52,9 +51,9 @@ await once(server, 'listening')
 const origin = `http://127.0.0.1:${server.address().port}`
 
 // 金丝雀：替身活着，且日志里有一行带方法、路径、请求体。过不了就停，不改用函数级探针顶替。
-const canaryRes = await fetch(`${origin}/api/pricing/model?model=seedance-2.5`)
+const canaryRes = await fetch(`${origin}/api/pricing/models/all`)
 assert.equal(canaryRes.status, 200, 'canary: stand-in answers the public price list')
-assert(log.some((row) => row.method === 'GET' && row.path === '/api/pricing/model' && 'body' in row), 'canary: stand-in log has method, path and body')
+assert(log.some((row) => row.method === 'GET' && row.path === '/api/pricing/models/all' && 'body' in row), 'canary: stand-in log has method, path and body')
 log.length = 0
 
 const rootDir = makeTempDir('nomi-seedance25-price-')
