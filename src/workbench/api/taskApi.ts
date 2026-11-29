@@ -6,6 +6,7 @@ import { isTerminalTaskStatus, type TaskStatus } from '../../../electron/shared/
 import { classifyGenerationError } from '../observability/classifyError'
 import { describeOpaqueFailure } from '../observability/opaqueFailure'
 import { trackNodeSubmit } from '../generationCanvas/runner/nodeSubmitInFlight'
+import { tryConsumeFirstGenerationTelemetry } from '../onboarding/onboardingState'
 import { stripVendorErrorMarker } from '../../../electron/shared/generationFailure'
 import type { CanvasResendDecidePayload, CanvasResendDecision } from '../../../electron/shared/canvas/canvasResendDecide'
 import type { TaskResultLayer } from '../../../electron/shared/contracts/taskResultLayer'
@@ -48,6 +49,12 @@ export type TaskResultDto = {
   status: TaskStatus
   assets: TaskAssetDto[]
   raw: unknown
+  progressPercent?: number
+  settledCredits?: number
+  settledUsd?: number
+  actualDurationSec?: number
+  estimatedDurationSec?: number
+  remoteExpiresAt?: number
   /**
    * status==='failed' 时的真实失败原因（上游原话）。主进程 taskFailureMessageFromResponse 按
    * profile 声明的 error_message 映射取出（取不到才按形状下钻）——渲染层直接用，
@@ -73,7 +80,7 @@ export type TaskResultDto = {
     seed?: number
     params?: Record<string, unknown>
     vendorRequestId?: string
-    cost?: { amount: number; currency: string; unit: 'estimate' }
+    cost?: { amount: number; currency: string; unit: 'estimate' | 'actual' }
     timestamp: number
     agentRunId?: string
   }
@@ -195,6 +202,13 @@ function trackGenerationOutcome(desktop: DesktopBridge, context: GenerationTelem
     result,
     ...(result === 'failure' ? { errorType: failureTypeOf(failureMessage), failureMessage } : {}),
   }))
+  if (result === 'success' && tryConsumeFirstGenerationTelemetry()) {
+    void desktop.telemetry?.track({
+      eventName: 'onboarding.step',
+      props: { step: 'first_generation_succeeded', providerClass: 'custom' },
+      vendorKey: context.vendorKey,
+    })
+  }
 }
 
 /** 已提交、还没到终态的异步生成：任务 id → 提交时记下的事实。到终态报一次就删；上限防泄漏。 */

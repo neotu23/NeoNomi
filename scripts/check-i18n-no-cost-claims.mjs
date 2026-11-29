@@ -58,6 +58,13 @@ export const POSITIVE_SPEND_CLAIMS = Object.freeze({
  * 值换成别的（带数字、带断言）照样红，不放宽别的词条。
  */
 export const COST_LABEL_EXACT = Object.freeze({
+  // Approved ModelSurfaces account and usage labels. Only these exact localized facts are permitted.
+  'settings.modelsHome.credits': Object.freeze({ 'zh-CN': '{{amount}} 积分', en: '{{amount}} credits' }),
+  'settings.modelsHome.topup': Object.freeze({ 'zh-CN': '去充值', en: 'Top up' }),
+  'settings.modelsHome.usageTitle': Object.freeze({ 'zh-CN': '用量与单价', en: 'Usage & prices' }),
+  'settings.modelsHome.receipt': Object.freeze({ 'zh-CN': '仅统计本机项目中的成功生成。缺少积分收据时显示待结算。', en: 'Includes successful generations in local projects. Missing credit receipts appear as pending.' }),
+  'settings.modelsHome.imageUnit': Object.freeze({ 'zh-CN': '≈{{amount}} 积分/张', en: '≈{{amount}} credits/image' }),
+  'settings.modelsHome.videoUnit': Object.freeze({ 'zh-CN': '≈{{amount}} 积分/秒', en: '≈{{amount}} credits/second' }),
   'runtime.capability.generationGateCost': Object.freeze({ 'zh-CN': '费用', en: 'Cost' }),
   // 发送键上的公开约价与余额不足缺额（板 ModelSurfaces cost.send-pill / cost.hover / cost.low-balance）：每个键只认这一句。
   'generationCommon.composer.sendCost.estimate': Object.freeze({ 'zh-CN': '这次约 {{value}} 积分（{{usd}}）。按 APIMart 公开价估，出完按 APIMart 实际扣费记。', en: 'About {{value}} credits ({{usd}}) this time. Estimated at the APIMart public rate; recorded at the actual APIMart charge once done.' }),
@@ -79,6 +86,9 @@ export const COST_LABEL_EXACT = Object.freeze({
   'generationCommon.composer.sendCostLowBalance.topUpAria': Object.freeze({ 'zh-CN': '去 APIMart 充值（还差 {{value}} 积分）', en: 'Top up on APIMart (short {{value}} credits)' }),
   'generationCommon.composer.sendCostLowBalance.description': Object.freeze({ 'zh-CN': '当前余额约 {{balance}} 积分，这次约需 {{need}} 积分，还差 {{shortfall}} 积分。充值后返回即可继续生成。', en: 'Current balance is about {{balance}} credits; this run needs about {{need}} credits ({{shortfall}} short). Return after topping up to continue.' }),
   'modelSetup.apimartVerification.credits': Object.freeze({ 'zh-CN': '{{value}} 积分', en: '{{value}} credits' }),
+  'taskCenter.row.settledCredits': Object.freeze({ 'zh-CN': '{{amount}} 积分', en: '{{amount}} credits' }),
+  'taskCenter.row.settledRefunded': Object.freeze({ 'zh-CN': '0 积分 · 已退回', en: '0 credits · refunded' }),
+  'taskCenter.footer.todaySpent': Object.freeze({ 'zh-CN': '今天 {{amount}} 积分', en: 'Today {{amount}} credits' }),
   // 图层分离 ≥50 层提醒句里的约价（板 2026-11-26-layer-split · layers.params-panel）：单位跟发送键，积分档时印这一句。
   'generationCommon.layerSplitComposer.creditsAmount': Object.freeze({ 'zh-CN': '{{value}} 积分', en: '{{value}} credits' }),
   'modelSetup.apimartVerification.connectedBalance': Object.freeze({ 'zh-CN': ' · 余额 {{value}} 积分', en: ' · Balance {{value}} credits' }),

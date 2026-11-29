@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { configureVendorBaseFallback, resetVendorBaseFallbackForTests } from "../../vendor/vendorBaseFallback";
 import { appFetch } from "../../appFetch";
 import { readCatalog } from "../../catalog/catalogStore";
-import { publicPriceFor, readVendorPricePreview } from "./vendorPricePreview";
+import { publicPriceFor, publicPriceGap, readPublicPriceListing, readVendorPricePreview } from "./vendorPricePreview";
+import recorded from "../../../tests/fixtures/apimart/media-pricing-api.json";
 import type { VendorPriceQuery, VendorPriceRequest } from "../../shared/contracts/vendorPricePreview";
 import { applyBuiltinSeeds } from "../../catalog/seedBuiltins";
 import { priceQueryFromRequest } from "./vendorPriceRequest";
@@ -14,6 +15,13 @@ vi.mock("../../appFetch", () => ({ appFetch: vi.fn() }));
 vi.mock("../../catalog/catalogStore", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../catalog/catalogStore")>(), readCatalog: vi.fn(),
 }));
+vi.mock("../../catalog/secrets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../catalog/secrets")>();
+  return {
+    ...actual,
+    decryptApiKeyRecord: vi.fn((rec) => (rec?.enabled && rec.enc === "safeStorage" ? rec.apiKey : actual.decryptApiKeyRecord(rec))),
+  };
+});
 const q: VendorPriceQuery = { vendorKey: "apimart", kind: "video", modelId: "doubao-seedance-2.0-mini",
   referenceCount: 0, hasVideoInput: false, durationSec: 5, count: 1, resolution: "720p" };
 const data = { model_name: q.modelId, membership: { category: "video" }, billing_type: "per_second", resolution_enabled: true,
@@ -49,6 +57,38 @@ describe("read-only public media price", () => {
     expect(quote(d, { ...input, resolution: "2K" })?.usd).toBe(0.035);
     for (const change of [{ size: "auto" }, { quality: "auto" }, { size: undefined }, { resolution: "4K" }, { referenceCount: 1 }])
       expect(quote(d, { ...input, ...change })).toBeNull();
+  });
+
+  it("gives each model its own recorded APIMart rate, and names the listing's reason when there is no fixed rate", async () => {
+    const reference = (modelId: string, kind: "image" | "video"): VendorPriceQuery => ({ vendorKey: "apimart", modelId, kind,
+      resolution: kind === "video" ? "720p" : "1k", size: "1:1", quality: "medium", count: 1, durationSec: 1, referenceCount: 0, hasAudio: false, hasVideoInput: false });
+    const rows = [["gpt-image-2.6-flare", "image"], ["gpt-image-2", "image"], ["gemini-nano-banana-2.1", "image"], ["doubao-seedance-2.5", "video"]] as const;
+    const parsed = rows.map(([id, kind]) => {
+      const detail = recorded.models[id];
+      const quote = publicPriceFor(reference(id, kind), detail, kind === "image" ? recorded.list : null, "recorded");
+      return [id, quote ? { credits: quote.credits, basis: quote.basis ?? null } : null, quote ? null : publicPriceGap(detail)] as const;
+    });
+    expect(parsed).toEqual([
+      ["gpt-image-2.6-flare", { credits: expect.closeTo(0.34776, 9), basis: "output-estimate" }, null],
+      ["gpt-image-2", { credits: expect.closeTo(0.085, 9), basis: null }, null],
+      ["gemini-nano-banana-2.1", null, "token"],
+      ["doubao-seedance-2.5", null, "tiered"],
+    ]);
+    expect(publicPriceGap({ success: false })).toBeNull();
+    expect(publicPriceGap({ success: true, data: { billing_type: "per_second" } })).toBeNull();
+
+    // The official fallback origin keeps this test's cached reads apart from the primary-origin tests below.
+    vi.mocked(readCatalog).mockReturnValue({ vendors: [{ key: "apimart", baseUrlHint: "https://api.apib.ai/v1" }] } as ReturnType<typeof readCatalog>);
+    vi.mocked(appFetch).mockReset().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      return Response.json(url.pathname.endsWith("/all") ? recorded.list : recorded.models[url.searchParams.get("model") as keyof typeof recorded.models]);
+    });
+    const listings = await Promise.all(rows.map(([id, kind]) => readPublicPriceListing(reference(id, kind))));
+    expect(listings.map(l => [l.quote?.credits ?? null, l.gap])).toEqual(parsed.map(([, quote, gap]) => [quote?.credits ?? null, gap]));
+    expect(await readVendorPricePreview(reference("gpt-image-2", "image"))).toEqual(listings[1].quote);
+    vi.mocked(readCatalog).mockReturnValue({ vendors: [{ key: "apimart", baseUrlHint: "https://relay.example/v1" }] } as ReturnType<typeof readCatalog>);
+    expect(await readPublicPriceListing(reference("gemini-nano-banana-2.1", "image"))).toEqual({ quote: null, gap: null });
+    vi.mocked(appFetch).mockReset();
   });
 
   // 图层分离的预扣约价（设计卡 docs/plan/2026-11-26-layer-split.md ★9 第 8 条，D-1126-se-auto-tier）。
@@ -181,6 +221,89 @@ describe("read-only public media price", () => {
     } finally {
       nativeFetch.mockRestore();
     }
+  });
+
+  it("caches authenticated /v1/pricing/model by key fingerprint + spec, falls back to public pricing on error, and never sends keys to relays", async () => {
+    const spec: VendorPriceQuery = {
+      vendorKey: "apimart",
+      kind: "video",
+      modelId: "doubao-seedance-2.5-discount-spec",
+      referenceCount: 0,
+      hasVideoInput: false,
+      durationSec: 5,
+      count: 1,
+      resolution: "720p",
+    };
+    const makeCatalog = (baseUrlHint: string, apiKey?: string, enabled = true) => ({
+      version: 3,
+      vendors: [{ key: "apimart", name: "APIMart", baseUrlHint, authType: "bearer", authHeader: "Authorization", enabled: true }],
+      models: [],
+      mappings: [],
+      apiKeysByVendor: apiKey
+        ? { apimart: { vendorKey: "apimart", apiKey, enc: "safeStorage" as const, enabled, createdAt: "", updatedAt: "" } }
+        : {},
+    }) as unknown as ReturnType<typeof readCatalog>;
+
+    vi.mocked(readCatalog).mockReturnValue(makeCatalog("https://api.apimart.ai", "sk-vip-member-1"));
+    vi.mocked(appFetch).mockReset().mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe("/v1/pricing/model");
+      expect(url.searchParams.get("model")).toBe(spec.modelId);
+      expect(url.searchParams.get("resolution")).toBe("720p");
+      expect(url.searchParams.get("duration")).toBe("5");
+      expect(url.searchParams.get("n")).toBe("1");
+      expect(init?.headers).toEqual({ Authorization: "Bearer sk-vip-member-1" });
+      return Response.json({
+        code: 200,
+        data: { unit: "second", unit_price_usd: 0.03, total_usd: 0.15, estimated: true, price_source: "membership" },
+      });
+    });
+
+    // 8 concurrent + sequential reads hit cache once -> zero risk of 60 rpm limit
+    const burst = await Promise.all(Array.from({ length: 6 }, () => readVendorPricePreview(spec)));
+    const again = await readVendorPricePreview(spec);
+    expect(burst[0]).toEqual({
+      source: "https://api.apimart.ai/v1/pricing/model?duration=5&model=doubao-seedance-2.5-discount-spec&n=1&resolution=720p",
+      usd: 0.15,
+      credits: 1.5,
+      basis: "output-estimate",
+    });
+    expect(again).toEqual(burst[0]);
+    expect(vi.mocked(appFetch)).toHaveBeenCalledTimes(1);
+
+    // Different API key fingerprint gets its own account quote instead of stale VIP cache
+    vi.mocked(readCatalog).mockReturnValue(makeCatalog("https://api.apimart.ai", "sk-user-override-2"));
+    vi.mocked(appFetch).mockReset().mockResolvedValueOnce(
+      Response.json({
+        code: 200,
+        data: { unit: "second", unit_price_usd: 0.024, total_usd: 0.12, estimated: false, price_source: "user_override" },
+      }),
+    );
+    const secondKeyQuote = await readVendorPricePreview(spec);
+    expect(secondKeyQuote).toMatchObject({ usd: 0.12, credits: 1.2 });
+    expect(secondKeyQuote?.basis).toBeUndefined();
+    expect(vi.mocked(appFetch)).toHaveBeenCalledTimes(1);
+
+    // Transient /v1/pricing/model failure falls back smoothly to unauthenticated public pricing
+    const fallbackSpec: VendorPriceQuery = { ...spec, modelId: "doubao-seedance-2.0-mini-fallback" };
+    vi.mocked(readCatalog).mockReturnValue(makeCatalog("https://api.apimart.ai", "sk-transient-fail"));
+    vi.mocked(appFetch).mockReset().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/pricing/model") return new Response("service unavailable", { status: 503 });
+      return Response.json({ success: true, data: { ...data, model_name: fallbackSpec.modelId } });
+    });
+    const fellBack = await readVendorPricePreview(fallbackSpec);
+    expect(fellBack?.usd).toBeCloseTo(0.195172, 9);
+    expect(vi.mocked(appFetch).mock.calls.map(([u]) => new URL(String(u)).pathname)).toEqual([
+      "/v1/pricing/model",
+      "/api/pricing/model",
+    ]);
+
+    // Modified relay origin NEVER receives API key or pricing call
+    vi.mocked(readCatalog).mockReturnValue(makeCatalog("https://relay.example.org/v1", "sk-never-leak"));
+    vi.mocked(appFetch).mockReset();
+    expect(await readVendorPricePreview(spec)).toBeNull();
+    expect(vi.mocked(appFetch)).not.toHaveBeenCalled();
   });
 
   it("follows the official fallback origin the self-healing ladder switched to; never a hard-coded primary", async () => {

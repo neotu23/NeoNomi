@@ -351,4 +351,274 @@ describe('exportTimelineToMp4', () => {
     expect(onProgress).not.toHaveBeenCalledWith({ status: 'converting', ratio: 0.5 })
     expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
+
+  it('classifies export failures into closed failureReason enums and never leaks paths', async () => {
+    const { classifyExportFailureReason, exportTimelineToMp4, isExportCancelledError } = await import('./exportApi')
+
+    expect(classifyExportFailureReason(new Error('ENOENT: no such file /Users/me/shot.mp4'))).toBe('missing_media')
+    expect(classifyExportFailureReason(Object.assign(new Error('read failed'), { code: 'asset_unreadable' }))).toBe('missing_media')
+    expect(classifyExportFailureReason(new Error('ENOSPC: no space left on device'))).toBe('disk_or_permission')
+    expect(classifyExportFailureReason(new Error('ffmpeg filtergraph exited with code 1'))).toBe('ffmpeg_error')
+    expect(classifyExportFailureReason(new Error('unexpected internal state'))).toBe('other')
+    expect(isExportCancelledError(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(true)
+
+    const tracked: unknown[] = []
+    vi.stubGlobal('window', {
+      nomiDesktop: {
+        telemetry: {
+          track: (payload: unknown) => { tracked.push(payload); return Promise.resolve({ queued: true }) },
+        },
+        exports: {
+          startJob: vi.fn().mockResolvedValue({ jobId: 'job-err', backend: 'filtergraph' }),
+          writeTempInput: vi.fn(),
+          finishTempInput: vi.fn().mockRejectedValue(new Error('ffmpeg filtergraph failed on /Users/me/secret.mp4')),
+          cancel: vi.fn().mockResolvedValue({ ok: true }),
+        },
+      },
+    })
+
+    await expect(
+      exportTimelineToMp4({ projectId: 'project-1', timeline: makeTimeline(), aspectRatio: '16:9' }),
+    ).rejects.toThrow()
+
+    expect(tracked).toHaveLength(1)
+    expect(tracked[0]).toMatchObject({
+      eventName: 'export.completed',
+      props: { format: 'mp4', result: 'failure', failureReason: 'ffmpeg_error' },
+    })
+    expect(JSON.stringify(tracked)).not.toContain('/Users/me/secret.mp4')
+
+    const startJobTracked: unknown[] = []
+    const cancelSpy = vi.fn()
+    vi.stubGlobal('window', {
+      nomiDesktop: {
+        telemetry: {
+          track: (payload: unknown) => { startJobTracked.push(payload); return Promise.resolve({ queued: true }) },
+        },
+        exports: {
+          startJob: vi.fn().mockRejectedValue(new Error('EACCES: permission denied')),
+          writeTempInput: vi.fn(),
+          finishTempInput: vi.fn(),
+          cancel: cancelSpy,
+        },
+      },
+    })
+
+    await expect(
+      exportTimelineToMp4({ projectId: 'project-1', timeline: makeTimeline(), aspectRatio: '16:9' }),
+    ).rejects.toThrow('EACCES: permission denied')
+
+    expect(cancelSpy).not.toHaveBeenCalled()
+    expect(startJobTracked).toEqual([
+      expect.objectContaining({
+        eventName: 'export.completed',
+        props: expect.objectContaining({ format: 'mp4', result: 'failure', failureReason: 'disk_or_permission' }),
+      }),
+    ])
+  })
+
+  it('filtergraph backend: aborts in-flight finishTempInput via desktop.exports.cancel, tracks cancel telemetry, and allows immediate re-export', async () => {
+    let runCount = 0
+    const startJob = vi.fn().mockImplementation(async () => {
+      runCount += 1
+      return { jobId: `job-${runCount}`, backend: 'filtergraph' as const }
+    })
+    const writeTempInput = vi.fn()
+    let rejectFirstFinish!: (reason: unknown) => void
+    const finishTempInput = vi.fn().mockImplementation(({ jobId }: { jobId: string }) => {
+      if (jobId === 'job-1') {
+        return new Promise((_resolve, reject) => {
+          rejectFirstFinish = reject
+        })
+      }
+      return Promise.resolve({
+        absolutePath: '/out/second.mp4',
+        relativePath: 'exports/second.mp4',
+        size: 128,
+      })
+    })
+    const cancel = vi.fn().mockImplementation(async (jobId: string) => {
+      if (jobId === 'job-1') {
+        rejectFirstFinish(new Error("Error invoking remote method 'nomi:exports:finish-temp-input': ExportCancelledError: Export cancelled"))
+      }
+      return { ok: true }
+    })
+    const track = vi.fn().mockResolvedValue({ queued: true })
+
+    vi.stubGlobal('window', {
+      nomiDesktop: {
+        exports: { startJob, writeTempInput, finishTempInput, cancel },
+        telemetry: { track },
+      },
+    })
+
+    const { exportTimelineToMp4, isExportCancelledError } = await import('./exportApi')
+    const controller = new AbortController()
+    const firstExport = exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+      signal: controller.signal,
+    })
+
+    await vi.waitFor(() => expect(finishTempInput).toHaveBeenCalledWith({ jobId: 'job-1' }))
+    controller.abort()
+
+    const firstError = await firstExport.then(() => null, (err: unknown) => err)
+    expect(isExportCancelledError(firstError)).toBe(true)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(cancel).toHaveBeenCalledWith('job-1')
+    expect(downloadTimelineBlobMock).not.toHaveBeenCalled()
+    expect(track).toHaveBeenCalledWith(expect.objectContaining({
+      eventName: 'export.completed',
+      props: expect.objectContaining({ format: 'mp4', result: 'cancel' }),
+    }))
+    expect(track).not.toHaveBeenCalledWith(expect.objectContaining({
+      props: expect.objectContaining({ result: 'failure' }),
+    }))
+
+    // Immediate second export after cancellation succeeds cleanly without cross-run interference
+    const secondResult = await exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+    })
+    expect(secondResult).toEqual({
+      absolutePath: '/out/second.mp4',
+      relativePath: 'exports/second.mp4',
+      size: 128,
+    })
+    expect(track).toHaveBeenLastCalledWith(expect.objectContaining({
+      eventName: 'export.completed',
+      props: expect.objectContaining({ format: 'mp4', result: 'success' }),
+    }))
+  })
+
+  it('webm backend: aborts recording or chunk upload cleanly without downloading partial WebM fallback or tracking failure', async () => {
+    const startJob = vi.fn()
+      .mockResolvedValueOnce({ jobId: 'job-rec', backend: 'webm' })
+      .mockResolvedValueOnce({ jobId: 'job-upload', backend: 'webm' })
+    const cancel = vi.fn().mockResolvedValue({ ok: true })
+    const track = vi.fn().mockResolvedValue({ queued: true })
+
+    // Case 1: aborted mid-recording inside exportTimelineToWebm
+    exportTimelineToWebmMock.mockImplementationOnce(({ signal }: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => {
+        const err = new Error('Export cancelled')
+        err.name = 'ExportCancelledError'
+        reject(err)
+      }, { once: true })
+    }))
+
+    // Case 2: aborted mid-chunk upload after webmBlob already exists
+    const controllerUpload = new AbortController()
+    const multiChunkBlob = new Blob([new Uint8Array(1024 * 1024 + 32)], { type: 'video/webm' })
+    exportTimelineToWebmMock.mockResolvedValueOnce(multiChunkBlob)
+    const writeTempInput = vi.fn().mockImplementation(async () => {
+      controllerUpload.abort()
+      return { ok: true, size: 1024 * 1024 }
+    })
+    const finishTempInput = vi.fn()
+
+    vi.stubGlobal('window', {
+      nomiDesktop: {
+        exports: { startJob, writeTempInput, finishTempInput, cancel },
+        telemetry: { track },
+      },
+    })
+
+    const { exportTimelineToMp4, isExportCancelledError } = await import('./exportApi')
+
+    const controllerRec = new AbortController()
+    const recPromise = exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+      signal: controllerRec.signal,
+    })
+    await vi.waitFor(() => expect(exportTimelineToWebmMock).toHaveBeenCalledTimes(1))
+    controllerRec.abort()
+    const recErr = await recPromise.then(() => null, (err: unknown) => err)
+    expect(isExportCancelledError(recErr)).toBe(true)
+
+    const uploadErr = await exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+      signal: controllerUpload.signal,
+    }).then(() => null, (err: unknown) => err)
+    expect(isExportCancelledError(uploadErr)).toBe(true)
+
+    expect(cancel).toHaveBeenCalledWith('job-rec')
+    expect(cancel).toHaveBeenCalledWith('job-upload')
+    expect(finishTempInput).not.toHaveBeenCalled()
+    expect(downloadTimelineBlobMock).not.toHaveBeenCalled()
+    expect(track).toHaveBeenCalledTimes(2)
+    for (const call of track.mock.calls) {
+      expect(call[0]).toMatchObject({
+        eventName: 'export.completed',
+        props: { format: 'mp4', result: 'cancel' },
+      })
+    }
+  })
+
+  it('treats external job cancellation (Task Center / Agent cancel_job) and pre-job abort as cancelled rather than failure', async () => {
+    let listener: ((event: ExportProgressEvent & { snapshot: { status?: string; cancelled?: boolean; progress: { ratio: number; stage: string; message: string } } }) => void) | null = null
+    let resolveStartJob!: (value: { jobId: string; backend: 'filtergraph' }) => void
+    const startJob = vi.fn()
+      .mockResolvedValueOnce({ jobId: 'job-ext', backend: 'filtergraph' })
+      .mockImplementationOnce(() => new Promise<{ jobId: string; backend: 'filtergraph' }>((resolve) => {
+        resolveStartJob = resolve
+      }))
+    const onEvent = vi.fn((cb: typeof listener) => {
+      listener = cb
+      return () => { listener = null }
+    })
+    const finishTempInput = vi.fn().mockImplementation(async () => {
+      listener?.({
+        jobId: 'job-ext',
+        snapshot: {
+          status: 'cancelled',
+          cancelled: true,
+          progress: { ratio: 0.4, stage: 'encoding', message: 'Cancelled' },
+        },
+      })
+      throw new Error("Error invoking remote method 'nomi:exports:finish-temp-input': ExportCancelledError: Export cancelled")
+    })
+    const cancel = vi.fn().mockResolvedValue({ ok: true })
+    const track = vi.fn().mockResolvedValue({ queued: true })
+
+    vi.stubGlobal('window', {
+      nomiDesktop: {
+        exports: { startJob, writeTempInput: vi.fn(), finishTempInput, cancel, onEvent },
+        telemetry: { track },
+      },
+    })
+
+    const { exportTimelineToMp4, isExportCancelledError } = await import('./exportApi')
+
+    // External cancel (no local signal aborted)
+    const extErr = await exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+    }).then(() => null, (err: unknown) => err)
+    expect(isExportCancelledError(extErr)).toBe(true)
+
+    // Early abort while startJob is still probing in main process -> cancels created job immediately upon resolution
+    const earlyController = new AbortController()
+    const earlyPromise = exportTimelineToMp4({
+      projectId: 'project-1',
+      timeline: makeTimeline(),
+      aspectRatio: '16:9',
+      signal: earlyController.signal,
+    })
+    await vi.waitFor(() => expect(startJob).toHaveBeenCalledTimes(2))
+    earlyController.abort()
+    resolveStartJob({ jobId: 'job-early', backend: 'filtergraph' })
+    const earlyErr = await earlyPromise.then(() => null, (err: unknown) => err)
+    expect(isExportCancelledError(earlyErr)).toBe(true)
+    expect(cancel).toHaveBeenCalledWith('job-early')
+    expect(finishTempInput).toHaveBeenCalledTimes(1)
+  })
 })

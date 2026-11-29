@@ -1,3 +1,4 @@
+import type { NodeWriteAccess } from './nodeWriteAccess'
 import { resolveModelParams } from '../../../../electron/shared/videoCapabilities/resolveModelParams'
 import type { ModelOption } from '../../../config/models'
 import { findModelOptionByIdentifier } from '../adapters/modelOptionsAdapter'
@@ -25,6 +26,14 @@ export type BuildNodeModelChangePatchInput = {
   modelOptions: readonly ModelOption[]
   value: string
   vendor?: string
+  modelAuto?: boolean
+}
+
+/** Apply a picker choice to this node only (SG-2: never mutates new-card defaults). */
+export function applyPickedNodeModel(input: BuildNodeModelChangePatchInput, updateNode: NodeWriteAccess['updateNode']): void {
+  const { node } = input
+  const patch = buildNodeModelChangePatch(input)
+  updateNode(node.id, patch)
 }
 
 /** Single source of truth for both the per-node picker and bulk model changes. */
@@ -35,6 +44,7 @@ export function buildNodeModelChangePatch({
   modelOptions,
   value,
   vendor,
+  modelAuto = false,
 }: BuildNodeModelChangePatchInput): { meta: Record<string, unknown> } {
   // 旧数据（按槽存的首 / 尾帧键）先按**换模型前**看得见的顺序落成规范的一份参考列表：之后列表就不再动了。
   const previousArchetype = archetypeForNode(node)
@@ -69,6 +79,8 @@ export function buildNodeModelChangePatch({
     modelVendor: nextOption?.vendor || null,
     vendor: nextOption?.vendor || null,
     modelLabel: nextOption?.label || value || null,
+    modelAuto,
+    modelFromDefault: false,
     ...(isVideoLike
       ? { videoModel: nextOption?.value || value || null, videoModelVendor: nextOption?.vendor || null }
       : { imageModel: nextOption?.value || value || null, imageModelVendor: nextOption?.vendor || null }),

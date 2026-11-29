@@ -11,7 +11,7 @@ import { runMultipartProfileOperation } from "./catalog/multipartOperation";
 import { templateContext, buildProfileHttpRequest, sendNoMappingImageFallback, sendProfileJson, transformProfileBody, validateProfileRequestBeforeSpend } from "./catalog/profileHttpRequest";
 import { chatImageFallbackOperation } from "./catalog/imageRouteFallback";
 import { buildNormalizedRecipe, buildTaskProvenance } from "./vendor/provenance";
-import { extractProviderCostActual, type ProviderCostActual } from "./vendor/cost";
+import { extractProviderCostActual, readApimartRequestLogSettlement, type ProviderCostActual } from "./vendor/cost";
 import { traceVendorCompleted, traceVendorRequested } from "./events/vendorCallTrace";
 import { localizeTaskAsset, localizeTaskAssets } from "./assets/localizeTaskAsset";
 export { localizeTaskAsset };
@@ -53,7 +53,7 @@ import { modelModeBodies, modelReferenceSelection } from "./catalog/modelCatalog
 import { runCustomCallTask } from "./catalog/customCallDispatch";
 import { resolveCustomCallExecution } from "./catalog/customCallMode";
 import { certifyTaskOutputAndSettleComfyCandidate, materializeCertifiedComfyAssets, resolveComfyCandidateExecution } from "./catalog/comfyuiCandidateLifecycle";
-import { TOKEN_ADMISSION, type TaskAdmission } from "./tasks/taskSpend"; // runTask 缺省走令牌路；画布单镜 Run 传 RUN_APPROVED_ADMISSION
+import { TOKEN_ADMISSION, type RunApprovedAdmission, type TaskAdmission } from "./tasks/taskSpend"; // runTask 缺省走令牌路；画布单镜 Run 传 RUN_APPROVED_ADMISSION
 import { desktopT } from "./i18n";
 import { resultOnlyLandsAsProjectFile, usesSynchronousAudioRunner } from "./tasks/projectFileResult";
 export type {
@@ -105,9 +105,9 @@ export {
   testModelCatalogMapping,
 } from "./catalog/catalogCommit";
 // 请求与工作缓存两份形状住在 ./taskTypes（R9：runtime.ts 是编排层）；re-export 保住既有 import 面。
-export type { CachedTask, TaskRequest } from "./taskTypes";
-import type { CachedTask, TaskRequest, TaskResultAsset } from "./taskTypes";
-export type TaskResult = {
+export type { CachedTask, GrantedTaskRequest, RunTaskPayload, TaskRequest } from "./taskTypes";
+import type { CachedTask, RunTaskPayload, TaskRequest, TaskResultAsset } from "./taskTypes";
+export type TaskResult = import("./tasks/taskResultReading").TaskTelemetryFields & {
   id: string;
   kind: ProfileKind;
   status: TaskStatus;
@@ -236,13 +236,19 @@ export async function buildProfileTaskResult(input: {
   const type: "image" | "video" | "audio" | "model3d" =
     input.wantedKind === "video" ? "video" : input.wantedKind === "audio" ? "audio" : input.wantedKind === "model3d" ? "model3d" : "image";
   // 「成没成、结果在哪」只有一种读法（tasks/taskResultReading，两台引擎共用）：先合同、再通用规则。
-  const { status, unrecognizedStatus, assetUrls } = readTaskResponse({ response, responseMapping, statusMapping: input.mapping.statusMapping, wantedKind: expectedMediaKind(input.wantedKind), echoUrls: requestEchoUrls(input.request.extras), trace: { vendor: input.vendor?.key, model: input.model?.modelKey } });
+  const { status, unrecognizedStatus, assetUrls, rule: _rule, ...telemetry } = readTaskResponse({ response, responseMapping, statusMapping: input.mapping.statusMapping, wantedKind: expectedMediaKind(input.wantedKind), echoUrls: requestEchoUrls(input.request.extras), trace: { vendor: input.vendor?.key, model: input.model?.modelKey } });
   const certification = await certifyTaskOutputAndSettleComfyCandidate({ request: input.request, modelKey: input.model?.modelKey, status, urls: assetUrls, kind: type });
   const assets = await materializeCertifiedComfyAssets({ certification, status, urls: assetUrls,
     materialize: (url, index) => input.projectId
       ? localizeTaskAsset(input.projectId, url, type, input.nodeId, input.vendor, certification.evidence[index])
       : Promise.resolve(unlocalizedTaskAsset(type, url)) });
-  const actualCost = extractProviderCostActual(input.vendor?.key || "", input.response);
+  const logSettlement = (status === "succeeded" || status === "failed") && telemetry.settledCredits === undefined && Boolean(input.mapping.query) && input.operation !== input.mapping.create && (!input.mapping.result || input.operation === input.mapping.result)
+    ? await readApimartRequestLogSettlement({ vendor: input.vendor, apiKey: input.apiKey, taskId, status })
+    : undefined;
+  const directCost = extractProviderCostActual(input.vendor?.key || "", input.response);
+  const settledCredits = telemetry.settledCredits ?? logSettlement?.settledCredits ?? directCost?.amount;
+  const settledUsd = telemetry.settledUsd ?? logSettlement?.settledUsd;
+  const actualCost = directCost ?? (settledCredits !== undefined && input.vendor?.key ? { amount: settledCredits, unit: "credits" as const, provider: input.vendor.key.trim().toLowerCase() } : undefined);
   const layers = status === "succeeded" ? layersForLandedResult(response, responseMapping, assetUrls.length, assets.length) : null;
   return {
     providerMeta,
@@ -254,6 +260,9 @@ export async function buildProfileTaskResult(input: {
       status,
       assets,
       raw: input.response,
+      ...telemetry,
+      ...(settledCredits !== undefined ? { settledCredits } : {}),
+      ...(settledUsd !== undefined ? { settledUsd } : {}),
       ...(layers ? { layers } : {}),
       ...(status === "failed" ? { error: taskFailureMessageFromResponse(response, responseMapping) } : {}),
       ...(status === "succeeded" && input.vendor && input.model
@@ -263,7 +272,10 @@ export async function buildProfileTaskResult(input: {
   };
 }
 
-export async function runTask(payload: unknown, admission: TaskAdmission = TOKEN_ADMISSION): Promise<TaskResult> {
+export async function runTask<T, A extends TaskAdmission = typeof TOKEN_ADMISSION>(
+  payload: T & (A extends RunApprovedAdmission ? unknown : RunTaskPayload<T>),
+  admission: A = TOKEN_ADMISSION as A,
+): Promise<TaskResult> {
   const raw = payload as { vendor?: string; request?: TaskRequest };
   const vendorKey = trim(raw.vendor);
   const request = raw.request;

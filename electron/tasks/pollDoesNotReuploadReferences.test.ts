@@ -114,7 +114,9 @@ beforeAll(async () => {
       wire.push({ method: "POST", url, body: body.toString("utf8") });
       return json({ code: 200, data: [{ status: "submitted", task_id: "task_loop" }] });
     }
-    if (req.method === "GET" && url === "/v1/tasks/task_loop") {
+    const parsedUrl = new URL(url, "http://127.0.0.1");
+    if (req.method === "GET" && parsedUrl.pathname === "/v1/tasks/task_loop") {
+      expect(["zh", "en"]).toContain(parsedUrl.searchParams.get("language"));
       wire.push({ method: "GET", url });
       pollCount += 1;
       const done = pollCount > POLLS_BEFORE_DONE;
@@ -161,6 +163,7 @@ function firstLastFrameRequest(first: string, last: string) {
         modelKey: "doubao-seedance-2.0",
         projectId: "project-1",
         nodeId: "node-1",
+        grantId: "test-grant",
         resolution: "480p",
         duration: 4,
         archetypeInput: {

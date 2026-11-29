@@ -14,6 +14,18 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 export const FIXTURE_API_KEY = 'mcp-l2-loopback-key'
 
+/**
+ * 图层分离的替身回话（设计卡 docs/plan/2026-11-26-layer-split.md）：底图 + 2 层，一层带识别出的字。
+ * 形状照 APIMart Seedream 5.5 文档（docs.apimart.ai/en/api-reference/images/seedream-5-5/generation，2026-11-26 取）：
+ * `data.result.images[0].url[]`（0 = 底图）与 `layers[]` 按下标平行；z_index 底图 0、升序叠；bounding_box.absolute 是底图像素 [左, 上, 右, 下]。
+ * 每层这里给的是「裁到框」的那种图（文档没写死裁不裁，真付费那一跑定案）。
+ */
+export const LAYER_SPLIT_FIXTURE = [
+  { width: 640, height: 360, rgba: [40, 70, 110, 255], layer: { z_index: 0, name: 'background' } },
+  { width: 200, height: 140, rgba: [230, 120, 40, 255], layer: { z_index: 1, name: '人物', bounding_box: { absolute: [60, 140, 260, 280] } } },
+  { width: 240, height: 60, rgba: [250, 250, 250, 220], layer: { z_index: 2, name: '标题文字', bounding_box: { absolute: [340, 40, 580, 100] }, text_recognition: { text: 'NOMI' } } },
+]
+
 function mediaFixture() {
   const root = makeTempDir('nomi-mcp-l2-media-')
   const videoPath = path.join(root, 'fixture.mp4')
@@ -28,21 +40,12 @@ function mediaFixture() {
   return { image, video: fs.readFileSync(videoPath), poster, referencePath, root, layers: LAYER_SPLIT_FIXTURE.map((layer) => buildPng(layer.width, layer.height, layer.rgba)) }
 }
 
-/**
- * 图层分离的替身回话（设计卡 docs/plan/2026-11-26-layer-split.md）：底图 + 2 层，一层带识别出的字。
- * 形状照 APIMart Seedream 5.5 文档（docs.apimart.ai/en/api-reference/images/seedream-5-5/generation，2026-11-26 取）：
- * `data.result.images[0].url[]`（0 = 底图）与 `layers[]` 按下标平行；z_index 底图 0、升序叠；bounding_box.absolute 是底图像素 [左, 上, 右, 下]。
- * 每层这里给的是「裁到框」的那种图（文档没写死裁不裁，真付费那一跑定案）。
- */
-export const LAYER_SPLIT_FIXTURE = [
-  { width: 640, height: 360, rgba: [40, 70, 110, 255], layer: { z_index: 0, name: 'background' } },
-  { width: 200, height: 140, rgba: [230, 120, 40, 255], layer: { z_index: 1, name: '人物', bounding_box: { absolute: [60, 140, 260, 280] } } },
-  { width: 240, height: 60, rgba: [250, 250, 250, 220], layer: { z_index: 2, name: '标题文字', bounding_box: { absolute: [340, 40, 580, 100] }, text_recognition: { text: 'NOMI' } } },
-]
+// 真 APIMart 的公开价目（不带 Key 的 GET）在假供应商这里回放 11-26 录下的原始响应，设置页单价和发送键约价读到的都是各模型自己的价。
+const publicPricing = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tests/fixtures/apimart/media-pricing-api.json'), 'utf8'))
 
 /**
  * 假价目（只给 Seedream 5.5 的图层分离用；字段形状照 APIMart 公开价目接口，数是编的）：auto 按高档，30 层 ≈ 30 × 0.0282 美元，
- * 首张输入图免费 → 发送键印 8.46 积分。别的模型照旧 404（价未知，不印数）。
+ * 首张输入图免费 → 发送键印 8.46 积分。别的模型回放录下的真实公开价目，未录的照旧 404（价未知，不印数）。
  */
 const LAYER_SPLIT_PRICE = {
   success: true,
@@ -52,7 +55,19 @@ const LAYER_SPLIT_PRICE = {
     input_image_paid_price: 0.0035, input_image_first_free: true,
   },
 }
-const IMAGE_PRICE_LIST = { success: true, data: { models: { image: [{ id: 'seedream-5-5', specification: 'image', fixed_prices: { unit: 'usd_per_image' } }] } } }
+const IMAGE_PRICE_LIST = {
+  ...publicPricing.list,
+  data: {
+    ...publicPricing.list.data,
+    models: {
+      ...publicPricing.list.data.models,
+      image: [
+        ...publicPricing.list.data.models.image,
+        { id: 'seedream-5-5', specification: 'image', fixed_prices: { unit: 'usd_per_image' } },
+      ],
+    },
+  },
+}
 
 // APIMart Seedance 2.5 的两步（docs.apimart.ai/en/api-reference/videos/seedance-2-5/generation，2026-11-26 取），替身照官方规则回：
 //   · `draft: true` 只收 480p（「resolution must be 480p … any other resolution, including 4k, returns HTTP 400」）；
@@ -117,8 +132,16 @@ export async function startFakeApimartServer({ pendingPolls = 0, dropSubmits = 0
         const bytes = media.layers[Number(layerFile[1])]
         res.writeHead(200, { 'content-type': 'image/png', 'content-length': bytes.length }); res.end(bytes); return
       }
-      if (req.method === 'GET' && req.url === '/api/pricing/model?model=seedream-5-5') { json(LAYER_SPLIT_PRICE); return }
-      if (req.method === 'GET' && req.url === '/api/pricing/models/all') { json(IMAGE_PRICE_LIST); return }
+      const pricingUrl = new URL(req.url || '/', 'http://fixture')
+      if (req.method === 'GET' && pricingUrl.pathname === '/api/pricing/models/all') { json(IMAGE_PRICE_LIST); return }
+      if (req.method === 'GET' && pricingUrl.pathname === '/api/pricing/model') {
+        const model = pricingUrl.searchParams.get('model')
+        if (model === 'seedream-5-5') { json(LAYER_SPLIT_PRICE); return }
+        const recorded = publicPricing.models[model]
+        if (recorded) json(recorded)
+        else json({ success: false, message: 'model not found' }, 404)
+        return
+      }
       if (req.url === '/v1/uploads/images') {
         setTimeout(() => json({ url: `${origin}/fixture/image.png` }), 25)
         return
@@ -135,26 +158,64 @@ export async function startFakeApimartServer({ pendingPolls = 0, dropSubmits = 0
       if (violation) { json({ code: 400, error: { message: violation, type: 'invalid_request_error' } }, 400); return }
       if (create) {
         const taskId = `mcp-l2-${++sequence}`
-        // 前 failTasks 个建好的任务：查询时报供应商一侧的普通失败（可重试），用来和「结果未知」并排。
-        const failed = failsLeft > 0
-        if (failed) failsLeft -= 1
+        // 前 failTasks 个建好的任务（或提示词显式带 [fail-upstream] / [fail-content-policy]）：查询时报供应商失败（0 积分已退回）。
+        const promptText = typeof parsedBody?.prompt === 'string' ? parsedBody.prompt : ''
+        const failureMode = promptText.includes('[fail-content-policy]')
+          ? 'content-policy'
+          : (failsLeft > 0 || promptText.includes('[fail-upstream]'))
+            ? 'upstream'
+            : null
+        const failed = failureMode !== null
+        if (failsLeft > 0) failsLeft -= 1
         const layerSplit = create[1] === 'images' && parsedBody?.layer_decomposition === true
-        tasks.set(taskId, { kind: create[1] === 'videos' ? 'video' : 'image', remaining: pendingPolls, body, failed, layerSplit, draft: parsedBody?.draft === true })
+        const createdAtSec = Math.floor(Date.now() / 1000)
+        tasks.set(taskId, { kind: create[1] === 'videos' ? 'video' : 'image', remaining: pendingPolls, initialRemaining: pendingPolls, body, failed, failureMode, layerSplit, draft: parsedBody?.draft === true, createdAtSec })
         created.push({ taskId, url: req.url, body: parsedBody })
         json({ code: 200, data: [{ status: 'submitted', task_id: taskId }] }); return
       }
-      const query = /^\/v1\/tasks\/([^/]+)$/.exec(req.url || '')
+      const logQuery = /^\/v1\/logs\/requests\/([^/]+)$/.exec(pricingUrl.pathname)
+      if (req.method === 'GET' && logQuery) {
+        const task = tasks.get(decodeURIComponent(logQuery[1]))
+        if (!task) { json({ error: 'not found' }, 404); return }
+        json({
+          code: 200,
+          data: [{
+            type: task.failed ? 'error' : 'consume',
+            cost_usd: task.failed ? 0 : 0.15,
+            cost_credits: task.failed ? 0 : 1.5,
+            created_at: task.createdAtSec,
+            model_name: 'fixture-model',
+          }],
+        }); return
+      }
+      const query = /^\/v1\/tasks\/([^/]+)$/.exec(pricingUrl.pathname)
       if (query) {
         const task = tasks.get(query[1])
         if (!task) { json({ code: 404, data: { status: 'failed', error: { message: 'unknown task' } } }, 404); return }
-        if (holdProcessing || task.remaining > 0) { task.remaining = Math.max(0, task.remaining - 1); json({ code: 200, data: { id: query[1], status: 'processing' } }); return }
-        if (task.failed) { json({ code: 200, data: { id: query[1], status: 'failed', error: { message: 'generation failed upstream' } } }); return }
+        if (holdProcessing || task.remaining > 0) {
+          const total = Math.max(1, task.initialRemaining || 1)
+          const doneSteps = total - task.remaining + 1
+          const progress = holdProcessing ? 42 : Math.min(92, Math.max(18, Math.round((doneSteps / (total + 1)) * 100)))
+          task.remaining = Math.max(0, task.remaining - 1)
+          json({ code: 200, data: { id: query[1], status: 'processing', progress, created: task.createdAtSec, estimated_time: 30 } }); return
+        }
+        if (task.failed) {
+          const lang = pricingUrl.searchParams.get('language')
+          const error = task.failureMode === 'content-policy'
+            ? {
+                code: 'content_policy_violation',
+                message: lang === 'zh' ? '提示词未通过内容安全审核' : 'Prompt rejected by content safety policy',
+              }
+            : { message: 'generation failed upstream' }
+          json({ code: 200, data: { id: query[1], status: 'failed', progress: 0, cost: 0, credits_cost: 0, created: task.createdAtSec, error } }); return
+        }
+        const expiresAtSec = task.createdAtSec + 72 * 3600
         const entry = task.kind === 'video'
-          ? { id: query[1], url: [`${origin}/fixture/video.mp4`], thumbnail_url: `${origin}/fixture/poster.png`, filename: 'fixture.mp4' }
+          ? { id: query[1], url: [`${origin}/fixture/video.mp4`], thumbnail_url: `${origin}/fixture/poster.png`, filename: 'fixture.mp4', expires_at: expiresAtSec }
           : task.layerSplit
-            ? { id: query[1], url: LAYER_SPLIT_FIXTURE.map((_, index) => `${origin}/fixture/layer-${index}.png`), filename: 'layers.png', layers: LAYER_SPLIT_FIXTURE.map((item) => item.layer) }
-            : { id: query[1], url: [`${origin}/fixture/image.png`], filename: 'fixture.png' }
-        json({ code: 200, data: { id: query[1], status: 'completed', result: task.kind === 'video' ? { videos: [entry] } : { images: [entry] } } }); return
+            ? { id: query[1], url: LAYER_SPLIT_FIXTURE.map((_, index) => `${origin}/fixture/layer-${index}.png`), filename: 'layers.png', layers: LAYER_SPLIT_FIXTURE.map((item) => item.layer), expires_at: expiresAtSec }
+            : { id: query[1], url: [`${origin}/fixture/image.png`], filename: 'fixture.png', expires_at: expiresAtSec }
+        json({ code: 200, data: { id: query[1], status: 'completed', progress: 100, cost: 0.15, credits_cost: 1.5, created: task.createdAtSec, completed: Math.floor(Date.now() / 1000), actual_time: 12, result: task.kind === 'video' ? { videos: [entry] } : { images: [entry] } } }); return
       }
       json({ error: 'not found' }, 404)
     })
